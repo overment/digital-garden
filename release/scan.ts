@@ -78,6 +78,12 @@ const FORBIDDEN_TEXT: [rule: string, pattern: RegExp][] = [
   ['progress-photo', /[^\s"'()<>]*progress[^\s"'()<>]*\.(?:jpe?g|png|webp|gif|heic|avif|tiff?)\b/i],
 ]
 
+/**
+ * Pagefind's WebAssembly names the Rust toolchain folders of the CI machine that compiled it:
+ * a macOS path in the macOS package, and a Linux path in the Linux package.
+ */
+const PAGEFIND_BUILD_PATH = /\/(?:Users|home)\/runner\/(?=\.(?:cargo|rustup)\/)/g
+
 function scanText(file: string, text: string): Finding[] {
   const findings: Finding[] = []
   for (const [rule, pattern] of FORBIDDEN_TEXT) {
@@ -209,8 +215,7 @@ export async function scanDist(
       // Pagefind compresses its index and page text. Scan what a visitor can unpack.
       if (/\.(pf_fragment|pf_index|pf_meta|pf_filter|pagefind)$/.test(file)) {
         const text = gunzipSync(bytes).toString('utf8')
-        // Pagefind's own WebAssembly names the CI machine that compiled it.
-        const own = file.endsWith('.pagefind') ? text.replaceAll('/Users/runner/', '') : text
+        const own = file.endsWith('.pagefind') ? text.replace(PAGEFIND_BUILD_PATH, '') : text
         findings.push(...scanText(file, own))
         if (file.endsWith('.pf_fragment')) {
           fragments += 1

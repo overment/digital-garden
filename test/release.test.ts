@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { crc32, deflateSync } from 'node:zlib'
+import { crc32, deflateSync, gzipSync } from 'node:zlib'
 import { exportGarden } from '../release/export.ts'
 import { MAX_PHOTO_WIDTH, prepareImage, stripImageMetadata } from '../release/images.ts'
 import { scanDist, scanSnapshot } from '../release/scan.ts'
@@ -172,6 +172,22 @@ test('the scanner reports each forbidden item in the snapshot and the built site
   assert.deepEqual(await f.scan(), [])
   await rm(f.dist, { recursive: true })
   await assert.rejects(f.scan(), /ENOENT/)
+})
+
+test('only the toolchain paths of the Pagefind build machine are allowed in its files', async (t) => {
+  const f = await fixture(t)
+  await f.run()
+  const file = join(f.dist, '_pagefind/public/wasm.test.pagefind')
+  const scan = async (path: string[]) => {
+    await writeFile(file, gzipSync(['', ...path].join('/')))
+    return f.scan()
+  }
+  for (const home of ['Users', 'home']) {
+    assert.deepEqual(await scan([home, 'runner', '.cargo', 'registry']), [])
+    assert.deepEqual(await scan([home, 'runner', '.rustup', 'toolchains']), [])
+    assert.deepEqual(await scan([home, 'runner', 'work', 'x']), ['private:vault-path'])
+    assert.deepEqual(await scan([home, 'someone', '.cargo', 'x']), ['private:vault-path'])
+  }
 })
 
 test('the password manager may be named, but not how it is used', async (t) => {
