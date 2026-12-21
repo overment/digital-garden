@@ -1,0 +1,8 @@
+/node_modules/
+/dist/
+/dist.work/
+/content.staging/
+/.garden-source
+.DS_Store
+*.log
+.env*

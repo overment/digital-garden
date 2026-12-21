@@ -1,0 +1,31 @@
+{
+  "name": "digital-garden",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "export": "node release/export.ts",
+    "build": "node src/build.ts",
+    "scan": "node release/scan.ts",
+    "scan:snapshot": "node release/scan.ts --stage snapshot",
+    "release": "npm run export && npm run scan:snapshot && npm run build && npm run scan",
+    "preview": "node scripts/preview.mjs",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check",
+    "check": "npm test && npm run typecheck && npm run lint"
+  },
+  "dependencies": {
+    "gray-matter": "4.0.3",
+    "pagefind": "1.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.4.9",
+    "@types/node": "^24.0.0",
+    "typescript": "6.0.2"
+  }
+}
