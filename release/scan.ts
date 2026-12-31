@@ -182,6 +182,16 @@ export async function scanSnapshot(root: string): Promise<Snapshot> {
   return { notes, images, home, findings }
 }
 
+/** The Markdown docs in the repository root. They are public too, so the same text rules apply. */
+export async function scanDocs(root: string): Promise<{ docs: string[]; findings: Finding[] }> {
+  const docs = await listFiles(root, (path, entry) => entry.isDirectory() || !/\.md$/i.test(path))
+  const findings: Finding[] = []
+  for (const file of docs)
+    findings.push(...scanText(file, await readFile(join(root, file), 'utf8')))
+  if (docs.length === 0) findings.push({ rule: 'no-root-docs', file: root })
+  return { docs, findings }
+}
+
 /** Pages the snapshot can produce: notes, their parent listings, and the home page. */
 function expectedPages(snapshot: Snapshot): Set<string> {
   const pages = new Set(['index', '404'])
@@ -282,6 +292,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const snapshot = await scanSnapshot(values.content)
     const findings = [...snapshot.findings]
     console.log(`snapshot: ${snapshot.notes.length} notes, ${snapshot.images.size} images`)
+    const root = await scanDocs(repoRoot)
+    findings.push(...root.findings)
+    console.log(`root docs: ${root.docs.length} files`)
     if (values.stage === 'all') {
       const favicons = join(repoRoot, 'assets/favicons')
       const dist = await scanDist(values.dist, values.content, favicons, snapshot)

@@ -1,8 +1,10 @@
 # Digital garden
 
-The public part of Adam's digital garden at [overment.com](https://overment.com): selected notes, and the static site generator that renders them.
+The public part of Adam's digital garden at [overment.ai](https://overment.ai): selected notes, and the static site generator that renders them.
 
 `content/` is generated. The notes are written in a private vault, and `release/export.ts` copies only the notes marked `publish: true`. Do not edit `content/` by hand.
+
+[VISION.md](VISION.md) says what the garden is for. [AGENTS.md](AGENTS.md) has the working rules for contributors and coding agents.
 
 ## Use
 
@@ -11,8 +13,8 @@ Node 24 or newer is required.
 ```sh
 npm ci
 npm run build     # render content/ into dist/, with the Pagefind search index
-npm run scan      # check content/ and dist/ for anything that must stay private
-npm run preview   # serve dist/ on 127.0.0.1
+npm run scan      # check content/, dist/, and the root docs for anything that must stay private
+npm run preview   # serve dist/ locally
 npm run check     # tests, types, and lint
 ```
 
@@ -28,16 +30,24 @@ Only the author can run the export. It needs the vault path, given with `--sourc
 - **Frontmatter:** only the fields in `release/rules.ts` are copied.
 - **Links:** a link to a note that is not exported becomes plain text.
 - **Images:** only images that an exported note uses are copied. JPEG photos wider than 1600 px are resized to 1600 px at quality 82; smaller photos are never enlarged. EXIF, GPS, XMP, and IPTC data are removed. A progress photo stops the export.
-- **Scan:** any finding, or a scan that cannot finish, exits with a non-zero status.
+- **Scan:** it covers the snapshot, the built site, and every Markdown file in the repository root. Any finding, or a scan that cannot finish, exits with a non-zero status.
 
 The scan checks names, text, and structure. It does not look at what a picture shows.
 
 ## Continuous integration
 
-Every pull request and every push to `main` runs the types, lint, tests, snapshot scan, build, and a scan of the built site on Linux. CI uses the committed `content/`, so it needs no vault access and no secrets.
+Every pull request and every push to `main` runs the types, lint, tests, scan of the snapshot and root docs, build, and a scan of the built site on Linux. CI uses the committed `content/`, so it needs no vault access and no secrets.
 
 ## Hosting
 
+Cloudflare Pages serves [overment.ai](https://overment.ai) from the `main` branch of this repository. `overment.com` redirects there.
+
+- **Build command:** `npm run build && npm run scan`
+- **Output directory:** `dist`
+- **Node version:** 24
+
+A push to `main` deploys the site, so every release needs the owner's explicit approval. A scan finding fails the build, and a failed build is not deployed.
+
 `dist/` is plain static files. A route such as `/Me/Training` is the file `Me/Training.html`, so the host must support URLs without extensions. `404.html` is the page for unknown routes.
 
-The renderer comes from Wonderlands; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Licenses for included code are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

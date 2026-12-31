@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync, gzipSync } from 'node:zlib'
 import { exportGarden } from '../release/export.ts'
 import { MAX_PHOTO_WIDTH, prepareImage, stripImageMetadata } from '../release/images.ts'
-import { scanDist, scanSnapshot } from '../release/scan.ts'
+import { scanDist, scanDocs, scanSnapshot } from '../release/scan.ts'
 import { buildStatic } from '../src/build.ts'
 
 const favicons = fileURLToPath(new URL('../assets/favicons', import.meta.url))
@@ -172,6 +172,23 @@ test('the scanner reports each forbidden item in the snapshot and the built site
   assert.deepEqual(await f.scan(), [])
   await rm(f.dist, { recursive: true })
   await assert.rejects(f.scan(), /ENOENT/)
+})
+
+test('root docs follow the same text rules as the notes', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'garden-docs-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const rules = async () => (await scanDocs(root)).findings.map(({ rule, file }) => [rule, file])
+  assert.deepEqual(await rules(), [['no-root-docs', root]])
+  const path = ['', 'Users', 'someone', 'x'].join('/')
+  await mkdir(join(root, 'content'))
+  await writeFile(join(root, 'content/note.md'), path)
+  await writeFile(join(root, 'README.md'), '# Public\n')
+  assert.deepEqual(await rules(), [])
+  await writeFile(join(root, 'AGENTS.md'), `# Guide\n\n${path}\n`)
+  assert.deepEqual(await rules(), [['private:vault-path', 'AGENTS.md']])
+  await rm(join(root, 'AGENTS.md'))
+  await symlink(join(root, 'README.md'), join(root, 'VISION.md'))
+  await assert.rejects(rules(), /Not a regular file/)
 })
 
 test('only the toolchain paths of the Pagefind build machine are allowed in its files', async (t) => {
