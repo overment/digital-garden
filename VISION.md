@@ -11,7 +11,7 @@ The digital garden is where Adam's setup, workflows, trainings, experiments, and
 ## Non-goals
 
 - **No automatic publishing.** Adam approves every release.
-- **No server features.** The site has no accounts, database, or backend of its own.
+- **No other server features.** One minimal newsletter signup function, approved by the owner, is the only one. There are no other server features, accounts, or tracking.
 
 ## How we know it works
 

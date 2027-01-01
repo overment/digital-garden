@@ -4,17 +4,20 @@ import {
   createToken,
   type Env,
   findContact,
+  HOSTNAMES,
+  hasSiteOrigin,
   json,
   log,
   methodNotAllowed,
+  readBody,
   requireEnv,
   resend,
   sign,
 } from '../_newsletter.ts'
 
 const SITE = 'https://overment.ai'
-const HOSTNAMES = ['overment.ai', 'www.overment.ai']
-const MAX_BODY_BYTES = 2048
+/** A Turnstile token alone can have 2,048 characters. */
+const MAX_BODY_BYTES = 4096
 const MAX_EMAIL_LENGTH = 254
 const EMAIL =
   /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/
@@ -34,8 +37,7 @@ const pending = () => json(200, { status: 'pending', message: 'Check your inbox 
 export async function onRequest({ request, env, waitUntil }: Context): Promise<Response> {
   if (request.method !== 'POST') return methodNotAllowed('POST')
   // This stops other sites in a browser. Turnstile is the control for everything else.
-  const origin = request.headers.get('Origin')
-  if (!HOSTNAMES.some((hostname) => origin === `https://${hostname}`)) return rejected()
+  if (!hasSiteOrigin(request)) return rejected()
 
   const input = await readInput(request)
   if (!input) return invalid()
@@ -60,10 +62,8 @@ export async function onRequest({ request, env, waitUntil }: Context): Promise<R
 }
 
 async function readInput(request: Request) {
-  const type = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
-  if (type !== 'application/json') return null
   try {
-    const body = JSON.parse((await readBody(request)) ?? 'null')
+    const body = JSON.parse((await readBody(request, 'application/json', MAX_BODY_BYTES)) ?? 'null')
     if (typeof body?.email !== 'string') return null
     const email = body.email.trim().toLowerCase()
     if (email.length > MAX_EMAIL_LENGTH || !EMAIL.test(email)) return null
@@ -71,19 +71,6 @@ async function readInput(request: Request) {
   } catch {
     return null
   }
-}
-
-/** The body text, or null when it is missing or too large. It never buffers more than the limit. */
-async function readBody(request: Request): Promise<string | null> {
-  if (Number(request.headers.get('Content-Length')) > MAX_BODY_BYTES || !request.body) return null
-  const chunks: Uint8Array<ArrayBuffer>[] = []
-  let size = 0
-  for await (const chunk of request.body) {
-    size += chunk.byteLength
-    if (size > MAX_BODY_BYTES) return null
-    chunks.push(chunk)
-  }
-  return new Blob(chunks).text()
 }
 
 async function passesTurnstile(secret: string, token: unknown, ip: string | null) {
@@ -131,8 +118,8 @@ async function sendConfirmation(env: Required<Env>, email: string): Promise<void
       from: env.NEWSLETTER_FROM,
       to: [email],
       subject: 'Confirm your subscription to The Daily Rabbit Hole',
-      text: `Hi,\n\nopen this link to confirm your subscription to The Daily Rabbit Hole:\n\n${link}\n\nThe link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.\n`,
-      html: `<p>Hi,</p><p><a href="${link}">Confirm your subscription to The Daily Rabbit Hole</a></p><p>The link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.</p>`,
+      text: `Hi,\n\nopen this link and press the button to confirm your subscription to The Daily Rabbit Hole:\n\n${link}\n\nThe link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.\n`,
+      html: `<p>Hi,</p><p><a href="${link}">Confirm your subscription to The Daily Rabbit Hole</a></p><p>Press the button on the page that opens. The link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.</p>`,
     },
     { 'Idempotency-Key': await sign(secret, 'send', `${hour}:${email}`) },
   )

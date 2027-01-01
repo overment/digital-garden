@@ -105,6 +105,24 @@ function signup(body: unknown = {}, headers: Record<string, string> = {}, method
 const open = (token: string, method = 'GET') =>
   new Request(`https://overment.ai/api/confirm?token=${token}`, { method })
 
+/** Send the form of the confirmation page. */
+const press = (
+  token: string,
+  headers: Record<string, string> = {},
+  body: BodyInit = new URLSearchParams({ token }).toString(),
+  query = '',
+) =>
+  new Request(`https://overment.ai/api/confirm${query}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Origin: 'https://overment.ai',
+      ...headers,
+    },
+    body,
+    duplex: 'half',
+  } as RequestInit)
+
 const PENDING = { status: 'pending', message: 'Check your inbox to confirm.' }
 
 test('subscribe answers other methods with 405', async (t) => {
@@ -124,7 +142,7 @@ test('subscribe rejects invalid input before it calls a provider', async (t) => 
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: 'https://overment.ai' },
     // No Content-Length: only the bytes that arrive show that the body is too large.
-    body: new Blob([JSON.stringify({ email: EMAIL, turnstileToken: 'x'.repeat(2048) })]).stream(),
+    body: new Blob([JSON.stringify({ email: EMAIL, turnstileToken: 'x'.repeat(4096) })]).stream(),
     duplex: 'half',
   } as RequestInit)
   const cases: [name: string, request: Request][] = [
@@ -139,7 +157,7 @@ test('subscribe rejects invalid input before it calls a provider', async (t) => 
     ['not JSON', signup('email=reader@example.com')],
     ['JSON null', signup('null')],
     ['empty body', signup('')],
-    ['declared size', signup({}, { 'Content-Length': '2049' })],
+    ['declared size', signup({}, { 'Content-Length': '4097' })],
     ['actual size', streamed],
     ['form content type', signup({}, { 'Content-Type': 'application/x-www-form-urlencoded' })],
     ['text content type', signup({}, { 'Content-Type': 'text/plain' })],
@@ -150,6 +168,21 @@ test('subscribe rejects invalid input before it calls a provider', async (t) => 
     assert.equal((await response.json()).status, 'invalid', name)
   }
   assert.equal(p.calls.length, 0)
+})
+
+test('subscribe accepts the longest bot-check token with a long address, up to 4 KB', async (t) => {
+  const p = providers(t)
+  const email = `${'r'.repeat(64)}@${'a'.repeat(63)}.${'b'.repeat(63)}.${'c'.repeat(57)}.com`
+  assert.equal(email.length, 254)
+  const turnstileToken = 'x'.repeat(2048)
+  const body = JSON.stringify({ email, turnstileToken })
+  const response = await run(subscribe, signup(body))
+  assert.equal(response.status, 200)
+  assert.equal(p.calls[0].body.response, turnstileToken)
+  assert.deepEqual(p.emails()[0].body.to, [email])
+  // Trailing spaces are valid JSON, so only the size decides.
+  assert.equal((await run(subscribe, signup(body.padEnd(4096)))).status, 200)
+  assert.equal((await run(subscribe, signup(body.padEnd(4097)))).status, 400)
 })
 
 test('subscribe rejects missing and foreign origins', async (t) => {
@@ -262,13 +295,94 @@ test('endpoints call no provider when a setting is missing', async (t) => {
   }
   const token = await createToken(SIGNING, EMAIL, false)
   for (const name of ['RESEND_API_KEY', 'RESEND_AUDIENCE_ID', 'NEWSLETTER_SIGNING_SECRET']) {
-    const response = await run(confirm, open(token), { ...ENV, [name]: undefined })
+    const response = await run(confirm, press(token), { ...ENV, [name]: undefined })
+    assert.equal(response.status, 303, name)
     assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, name)
   }
   assert.equal(p.calls.length, 0)
 })
 
-test('the emailed link subscribes the contact, and opening it twice is harmless', async (t) => {
+test('opening the link shows the button and subscribes nobody', async (t) => {
+  const p = providers(t)
+  const token = await createToken(SIGNING, EMAIL, false)
+  // Preview deployments have no settings, and the page is the same there.
+  for (const env of [ENV, {}]) {
+    const response = await run(confirm, open(token), env)
+    assert.equal(response.status, 200)
+    const html = await response.text()
+    assert.match(html, /<form method="post" action="\/api\/confirm">/)
+    assert.match(html, /<button type="submit"[^>]*>Confirm subscription<\/button>/)
+    assert.ok(html.includes(`<input type="hidden" name="token" value="${token}">`))
+    assert.doesNotMatch(html, /reader|example\.com|<script|https?:|src=|<link/i)
+    assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8')
+    assert.equal(response.headers.get('Cache-Control'), 'no-store')
+    assert.equal(response.headers.get('Referrer-Policy'), 'same-origin')
+    assert.equal(response.headers.get('X-Robots-Tag'), 'noindex')
+    assert.equal(response.headers.get('X-Frame-Options'), 'DENY')
+    const policy = response.headers.get('Content-Security-Policy') ?? ''
+    for (const rule of ["default-src 'none'", "form-action 'self'", "frame-ancestors 'none'"]) {
+      assert.ok(policy.includes(rule), rule)
+    }
+    const head = await run(confirm, open(token, 'HEAD'), env)
+    assert.equal(head.status, 200)
+    assert.equal(await head.text(), '')
+    assert.deepEqual([...head.headers], [...response.headers])
+  }
+  for (const value of ['', 'x', 'a.b.c', `${'a'.repeat(1024)}.b`, '%22%3E%3Cscript%3E.x']) {
+    for (const method of ['GET', 'HEAD']) {
+      const response = await run(confirm, open(value, method))
+      assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, value)
+      assert.equal(await response.text(), '')
+    }
+  }
+  assert.equal(p.calls.length, 0)
+})
+
+test('confirm rejects forms from other sites, and other methods', async (t) => {
+  const p = providers(t)
+  const token = await createToken(SIGNING, EMAIL, false)
+  const missing = press(token)
+  missing.headers.delete('Origin')
+  const foreign = ['null', 'https://example.com', 'http://overment.ai', 'https://x.overment.ai']
+  for (const request of [missing, ...foreign.map((Origin) => press(token, { Origin }))]) {
+    const response = await run(confirm, request)
+    assert.equal(response.status, 403, request.headers.get('Origin') ?? 'missing')
+  }
+  for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+    const response = await run(confirm, open(token, method))
+    assert.equal(response.status, 405, method)
+    assert.equal(response.headers.get('Allow'), 'GET, HEAD, POST')
+  }
+  assert.equal(p.calls.length, 0)
+  const www = await run(confirm, press(token, { Origin: 'https://www.overment.ai' }))
+  assert.equal(www.headers.get('Location'), `/${CONFIRMED_PAGE}`)
+})
+
+test('confirm takes the token only from a small form body', async (t) => {
+  const p = providers(t)
+  const token = await createToken(SIGNING, EMAIL, false)
+  const query = `?token=${token}`
+  const large = `token=${token}&x=${'x'.repeat(2048)}`
+  const multipart = new FormData()
+  multipart.set('token', token)
+  const cases: [name: string, request: Request][] = [
+    ['only in the URL', press(token, {}, '', query)],
+    ['URL and invalid body', press(token, {}, 'token=a.b', query)],
+    ['JSON', press(token, { 'Content-Type': 'application/json' }, JSON.stringify({ token }))],
+    ['text', press(token, { 'Content-Type': 'text/plain' })],
+    ['multipart', press(token, { 'Content-Type': 'multipart/form-data' }, multipart)],
+    ['declared size', press(token, { 'Content-Length': '2049' })],
+    ['actual size', press(token, {}, new Blob([large]).stream())],
+  ]
+  for (const [name, request] of cases) {
+    const response = await run(confirm, request)
+    assert.equal(response.status, 303, name)
+    assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, name)
+  }
+  assert.equal(p.calls.length, 0)
+})
+
+test('the button subscribes the contact, and pressing it twice is harmless', async (t) => {
   const cases: [name: string, contact: Contact | undefined, writes: string[]][] = [
     ['new', undefined, ['POST /contacts']],
     ['unsubscribed', { unsubscribed: true, segments: [SEGMENT] }, [`PATCH /contacts/${EMAIL}`]],
@@ -287,9 +401,12 @@ test('the emailed link subscribes the contact, and opening it twice is harmless'
     const p = providers(t, { contact })
     await run(subscribe, signup())
     const link = String(p.emails()[0].body.text).match(/https:\S+/)?.[0] ?? ''
+    const html = await (await run(confirm, new Request(link))).text()
+    assert.equal(p.writes().length, 0, name)
+    const token = html.match(/name="token" value="([^"]+)"/)?.[1] ?? ''
     for (let times = 0; times < 2; times += 1) {
-      const response = await run(confirm, new Request(link))
-      assert.equal(response.status, 302, name)
+      const response = await run(confirm, press(token))
+      assert.equal(response.status, 303, name)
       assert.equal(response.headers.get('Location'), `/${CONFIRMED_PAGE}`, name)
       assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
       assert.equal(response.headers.get('Cache-Control'), 'no-store')
@@ -318,36 +435,34 @@ test('confirm refuses altered, foreign, and expired tokens without a provider ca
     ['altered signature', `${payload}.${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`],
     ['short signature', `${payload}.${signature.slice(0, -4)}`],
     ['extra part', `${token}.x`],
-    ['not base64', '%25%25.%25%25'],
+    ['not base64', '%%.%%'],
+    ['impossible base64', 'a.a'],
     ['oversized', `${'a'.repeat(5000)}.${signature}`],
     ['other secret', await createToken('another value', EMAIL, false)],
     ['expired', await createToken(SIGNING, EMAIL, false, Date.now() - 48 * HOUR - 1)],
   ]
   for (const [name, value] of cases) {
-    const response = await run(confirm, open(value))
-    assert.equal(response.status, 302, name)
+    const response = await run(confirm, press(value))
+    assert.equal(response.status, 303, name)
     assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, name)
   }
   assert.equal(p.calls.length, 0)
   const late = await createToken(SIGNING, EMAIL, false, Date.now() - 47 * HOUR)
-  const response = await run(confirm, open(late))
+  const response = await run(confirm, press(late))
   assert.equal(response.headers.get('Location'), `/${CONFIRMED_PAGE}`)
 })
 
 test('confirm does not use an older link to undo a later unsubscribe', async (t) => {
   const p = providers(t, { contact: { unsubscribed: true, segments: [SEGMENT] } })
-  const response = await run(confirm, open(await createToken(SIGNING, EMAIL, false)))
+  const response = await run(confirm, press(await createToken(SIGNING, EMAIL, false)))
   assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`)
   assert.equal(p.writes().length, 0)
 })
 
-test('confirm reports a provider failure, and only GET has an effect', async (t) => {
+test('confirm reports a provider failure without naming the address', async (t) => {
   const p = providers(t, { resend: 500 })
   const token = await createToken(SIGNING, EMAIL, false)
-  const head = await run(confirm, open(token, 'HEAD'))
-  assert.equal(head.status, 405)
-  assert.equal(p.calls.length, 0)
-  const response = await run(confirm, open(token))
+  const response = await run(confirm, press(token))
   assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`)
   assert.doesNotMatch(p.logs.join('\n'), /reader|example\.com/i)
 })

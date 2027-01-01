@@ -3,29 +3,13 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { CONFIRMED_PAGE, LINK_FAILED_PAGE } from './newsletter.ts'
+import { plainPage } from './plain-page.ts'
 import { GARDEN_PROTECTED_SEARCH_STATE_TOKEN } from './render/compiler/render-page.ts'
 import { buildSite } from './render/index.ts'
 import type { GardenBuildManifest } from './render/manifest.ts'
 import { artifactFile, readPublicArtifactIndex } from './render/public-artifact.ts'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-
-/** A small page that is not a note. Search engines must not list it. */
-const plainPage = (title: string, text: string) => `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>${title}</title>
-<style>:root{color-scheme:light dark}body{font:1rem/1.6 system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem}</style>
-</head>
-<body>
-<h1>${title}</h1>
-<p>${text}</p>
-</body>
-</html>
-`
 
 const PLAIN_PAGES = {
   '404': plainPage(

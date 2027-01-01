@@ -54,7 +54,7 @@ The pages are static. Only `/api/subscribe` and `/api/confirm`, in `functions/`,
 
 ## Newsletter signup
 
-The signup is double opt-in. The form sends the address and a Turnstile token to `/api/subscribe`, which emails a signed link that works for 48 hours. Only opening that link, `/api/confirm`, adds or changes a contact in Resend. Every valid signup gets the same answer, so the form does not reveal who is subscribed.
+The signup is double opt-in. The form sends the address and a Turnstile token to `/api/subscribe`, which emails a signed link that works for 48 hours. The link opens a page with a "Confirm subscription" button, and only pressing it adds or changes a contact in Resend. Opening the link changes nothing, because mail scanners open links too. Every valid signup gets the same answer, so the form does not reveal who is subscribed.
 
 Setup, by the owner:
 
@@ -72,6 +72,6 @@ Setup, by the owner:
 3. **Rate limit:** add a Cloudflare WAF rate limiting rule for the path `/api/subscribe`: 5 requests per IP in 10 seconds, then block.
 4. **After the cutover:** turn off the legacy signup endpoint and rotate its key.
 
-`npm run preview` and preview deployments cannot complete a signup: the first runs no functions, and the second has no secrets.
+`npm run preview` and preview deployments cannot complete a signup: the first runs no functions, and the second has no secrets. A preview deployment still shows the confirmation page for any link that looks valid, because the link is checked only when the button is pressed.
 
 Licenses for included code are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -19,7 +19,8 @@ This repository is the public static site for [overment.ai](https://overment.ai)
 
 ## Newsletter signup
 
-- Only a click on the emailed link may subscribe somebody. `/api/subscribe` never changes a contact.
+- Only the button on the confirmation page may subscribe somebody. `/api/subscribe` never changes a contact, and neither does opening the emailed link, because mail scanners do that too.
+- The confirmation page needs `Referrer-Policy: same-origin`. With `no-referrer`, browsers send its form with `Origin: null`, and it is rejected.
 - Give every valid signup the same answer, and never log an address, a token, or a provider's response.
 - Secrets are set by the owner in Cloudflare. Only their names belong in this repository. Tests replace `fetch` and never call a real provider.
 

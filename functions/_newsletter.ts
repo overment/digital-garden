@@ -35,6 +35,38 @@ export function json(status: number, body: { status: string; message: string }, 
 export const methodNotAllowed = (allow: string) =>
   json(405, { status: 'error', message: 'Method not allowed.' }, { Allow: allow })
 
+// --- Requests ---
+
+export const HOSTNAMES = ['overment.ai', 'www.overment.ai']
+
+/** Whether a page of this site sent the request. A missing or `null` origin does not count. */
+export function hasSiteOrigin(request: Request): boolean {
+  const origin = request.headers.get('Origin')
+  return HOSTNAMES.some((hostname) => origin === `https://${hostname}`)
+}
+
+/**
+ * The body text, or null when it is missing, too large, or has another content type.
+ * It never buffers more than the limit.
+ */
+export async function readBody(
+  request: Request,
+  contentType: string,
+  maxBytes: number,
+): Promise<string | null> {
+  const type = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+  if (type !== contentType || !request.body) return null
+  if (Number(request.headers.get('Content-Length')) > maxBytes) return null
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  for await (const chunk of request.body) {
+    size += chunk.byteLength
+    if (size > maxBytes) return null
+    chunks.push(chunk)
+  }
+  return new Blob(chunks).text()
+}
+
 // --- Signed confirmation tokens: base64url(payload).base64url(HMAC-SHA256) ---
 
 const TOKEN_LIFETIME_MS = 48 * 60 * 60 * 1000
@@ -81,10 +113,14 @@ export async function createToken(
   return `${payload}.${await sign(secret, 'confirm', payload)}`
 }
 
+/** Whether the text has the shape of a token. This says nothing about its signature or expiry. */
+export const looksLikeToken = (text: string) =>
+  text.length <= MAX_TOKEN_LENGTH && /^[\w-]+\.[\w-]+$/.test(text)
+
 /** The signed content, or null when the token is malformed, altered, or expired. */
 export async function readToken(secret: string, token: string): Promise<Confirmation | null> {
-  const [payload, signature, ...rest] = token.split('.')
-  if (token.length > MAX_TOKEN_LENGTH || !payload || !signature || rest.length > 0) return null
+  if (!looksLikeToken(token)) return null
+  const [payload, signature] = token.split('.')
   try {
     const bytes = Uint8Array.from(fromBase64Url(signature), (char) => char.charCodeAt(0))
     const key = await signingKey(secret)
