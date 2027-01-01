@@ -71,7 +71,7 @@ Setup, by the owner:
    | `NEWSLETTER_SIGNING_SECRET` | Random, and at least 32 bytes long as text; a shorter one is refused. Changing it cancels the links already sent. |
    | `NEWSLETTER_FROM` | A sender on a domain verified in Resend, with click and open tracking off |
 
-3. **Rate limit:** add a Cloudflare WAF rate limiting rule for the path `/api/subscribe`: 5 requests per IP in 10 seconds, then block.
+3. **Rate limit:** add a Cloudflare WAF rate limiting rule for URI paths starting with `/api/` (covers `/api/subscribe` and `/api/confirm`): 5 requests per IP in 10 seconds, then block.
 4. **After the cutover:** turn off the legacy signup endpoint and rotate its key.
 
 `npm run preview` and preview deployments show the static pages only. The first runs no functions, and on the second the newsletter endpoints answer `404`, so the signup and the confirmation page can be tried only on the live site.
