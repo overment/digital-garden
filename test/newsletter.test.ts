@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { type TestContext, test } from 'node:test'
-import { type Context, createToken, type Env } from '../functions/_newsletter.ts'
+import {
+  type Context,
+  createToken,
+  type Env,
+  PROVIDER_TIMEOUT_MS,
+} from '../functions/_newsletter.ts'
 import { onRequest as confirm } from '../functions/api/confirm.ts'
 import { onRequest as subscribe } from '../functions/api/subscribe.ts'
 import { CONFIRMED_PAGE, LINK_FAILED_PAGE, TURNSTILE_ACTION } from '../src/newsletter.ts'
@@ -9,7 +14,7 @@ import { GARDEN_ENHANCEMENTS_SCRIPT } from '../src/render/compiler/render/script
 
 const EMAIL = 'reader@example.com'
 const SEGMENT = 'segment-1'
-const SIGNING = 'test signing value'
+const SIGNING = 'test signing value'.padEnd(32, '.')
 const ENV: Required<Env> = {
   RESEND_API_KEY: 'test',
   TURNSTILE_SECRET_KEY: 'test',
@@ -33,7 +38,12 @@ interface Contact {
 /** Replace fetch with Turnstile and Resend doubles, and record each call and each log line. */
 function providers(
   t: TestContext,
-  options: { turnstile?: object | Error; contact?: Contact; resend?: number | Error } = {},
+  options: {
+    turnstile?: object | Error
+    turnstileStatus?: number
+    contact?: Contact
+    resend?: number | Error
+  } = {},
 ) {
   const calls: Call[] = []
   const logs: string[] = []
@@ -47,7 +57,10 @@ function providers(
     if (url.startsWith('https://challenges.cloudflare.com/')) {
       if (options.turnstile instanceof Error) throw options.turnstile
       const passed = { success: true, hostname: 'overment.ai', action: TURNSTILE_ACTION }
-      return Response.json({ ...passed, ...options.turnstile })
+      return Response.json(
+        { ...passed, ...options.turnstile },
+        { status: options.turnstileStatus ?? 200 },
+      )
     }
     assert.ok(url.startsWith('https://api.resend.com/'), url)
     if (options.resend instanceof Error) throw options.resend
@@ -124,6 +137,70 @@ const press = (
   } as RequestInit)
 
 const PENDING = { status: 'pending', message: 'Check your inbox to confirm.' }
+
+test('endpoints answer nothing but 404 outside the two site hostnames', async (t) => {
+  const p = providers(t)
+  const token = await createToken(SIGNING, EMAIL, false)
+  const hosts = [
+    'digital-garden-cab.pages.dev',
+    'preview.digital-garden-cab.pages.dev',
+    'overment.ai.pages.dev',
+    'overment.ai.example.com',
+    'xoverment.ai',
+    'x.overment.ai',
+    'www.www.overment.ai',
+    'overment.ai.',
+    'overment.com',
+    'localhost:8788',
+  ]
+  const forwarded = { 'X-Forwarded-Host': 'overment.ai', Forwarded: 'host=overment.ai' }
+  for (const host of hosts) {
+    for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      const url = (path: string) => `https://${host}/api/${path}`
+      const requests: [typeof confirm, Request][] = [
+        [subscribe, new Request(url('subscribe'), signup({}, forwarded, method))],
+        [
+          confirm,
+          method === 'POST'
+            ? new Request(url('confirm'), press(token, forwarded))
+            : new Request(url(`confirm?token=${token}`), { method, headers: forwarded }),
+        ],
+      ]
+      for (const [endpoint, request] of requests) {
+        const response = await run(endpoint, request)
+        assert.equal(response.status, 404, `${method} ${request.url}`)
+        assert.deepEqual(await response.json(), { status: 'error', message: 'Not found.' })
+      }
+    }
+  }
+  assert.equal(p.calls.length, 0)
+  assert.equal(p.logs.length, 0)
+  const www = 'https://www.overment.ai/api'
+  assert.equal((await run(confirm, new Request(`${www}/confirm?token=${token}`))).status, 200)
+  assert.equal((await run(confirm, new Request(`${www}/confirm`, press(token)))).status, 303)
+  assert.equal((await run(subscribe, new Request(`${www}/subscribe`, signup()))).status, 200)
+})
+
+test('the slowest signup and confirmation stay far below the 30 second limit', async (t) => {
+  const contact = { unsubscribed: true, segments: ['other'] }
+  const p = providers(t, { contact })
+  const timeouts: number[] = []
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    timeouts.push(ms)
+    return new AbortController().signal
+  })
+  const token = await createToken(SIGNING, EMAIL, true)
+  for (const [endpoint, request] of [
+    [subscribe, signup()],
+    [confirm, press(token)],
+  ] as const) {
+    timeouts.length = p.calls.length = 0
+    await run(endpoint, request)
+    assert.equal(p.calls.length, 4)
+    assert.deepEqual(timeouts, Array(4).fill(PROVIDER_TIMEOUT_MS))
+    assert.ok(4 * PROVIDER_TIMEOUT_MS <= 16_000)
+  }
+})
 
 test('subscribe answers other methods with 405', async (t) => {
   const p = providers(t)
@@ -215,6 +292,15 @@ test('subscribe stops when the bot check does not pass', async (t) => {
     assert.equal(p.calls.length, 1, name)
     t.mock.restoreAll()
   }
+  // A body that claims success does not count when the request itself failed.
+  for (const turnstileStatus of [400, 429, 500, 503]) {
+    const p = providers(t, { turnstileStatus })
+    const response = await run(subscribe, signup())
+    assert.equal(response.status, 403, String(turnstileStatus))
+    answers.add(await response.text())
+    assert.equal(p.calls.length, 1)
+    t.mock.restoreAll()
+  }
   const p = providers(t)
   for (const turnstileToken of [undefined, '', 7]) {
     const response = await run(subscribe, signup({ turnstileToken }))
@@ -302,10 +388,41 @@ test('endpoints call no provider when a setting is missing', async (t) => {
   assert.equal(p.calls.length, 0)
 })
 
+test('endpoints need a signing secret of at least 32 bytes', async (t) => {
+  const p = providers(t)
+  // The limit counts bytes: 'é' has two.
+  const cases: [secret: string, accepted: boolean][] = [
+    ['x'.repeat(31), false],
+    [`${'é'.repeat(15)}x`, false],
+    ['x'.repeat(32), true],
+    ['é'.repeat(16), true],
+  ]
+  for (const [secret, accepted] of cases) {
+    const env = { ...ENV, NEWSLETTER_SIGNING_SECRET: secret }
+    const token = await createToken(secret, EMAIL, false)
+    p.calls.length = 0
+    assert.equal((await run(subscribe, signup(), env)).status, accepted ? 200 : 503)
+    const response = await run(confirm, press(token), env)
+    const page = accepted ? CONFIRMED_PAGE : LINK_FAILED_PAGE
+    assert.equal(response.headers.get('Location'), `/${page}`)
+    assert.equal(p.calls.length > 0, accepted)
+  }
+})
+
+/** Every answer of the confirmation endpoint to a page of this site. */
+function assertSecurityHeaders(response: Response) {
+  assert.equal(response.headers.get('Cache-Control'), 'no-store')
+  assert.equal(response.headers.get('Referrer-Policy'), 'strict-origin')
+  const policy = response.headers.get('Content-Security-Policy') ?? ''
+  for (const rule of ["default-src 'none'", "form-action 'self'", "frame-ancestors 'none'"]) {
+    assert.ok(policy.includes(rule), rule)
+  }
+}
+
 test('opening the link shows the button and subscribes nobody', async (t) => {
   const p = providers(t)
   const token = await createToken(SIGNING, EMAIL, false)
-  // Preview deployments have no settings, and the page is the same there.
+  // The page reads no setting, so it is the same without them.
   for (const env of [ENV, {}]) {
     const response = await run(confirm, open(token), env)
     assert.equal(response.status, 200)
@@ -315,14 +432,9 @@ test('opening the link shows the button and subscribes nobody', async (t) => {
     assert.ok(html.includes(`<input type="hidden" name="token" value="${token}">`))
     assert.doesNotMatch(html, /reader|example\.com|<script|https?:|src=|<link/i)
     assert.equal(response.headers.get('Content-Type'), 'text/html; charset=utf-8')
-    assert.equal(response.headers.get('Cache-Control'), 'no-store')
-    assert.equal(response.headers.get('Referrer-Policy'), 'same-origin')
+    assertSecurityHeaders(response)
     assert.equal(response.headers.get('X-Robots-Tag'), 'noindex')
     assert.equal(response.headers.get('X-Frame-Options'), 'DENY')
-    const policy = response.headers.get('Content-Security-Policy') ?? ''
-    for (const rule of ["default-src 'none'", "form-action 'self'", "frame-ancestors 'none'"]) {
-      assert.ok(policy.includes(rule), rule)
-    }
     const head = await run(confirm, open(token, 'HEAD'), env)
     assert.equal(head.status, 200)
     assert.equal(await head.text(), '')
@@ -332,6 +444,7 @@ test('opening the link shows the button and subscribes nobody', async (t) => {
     for (const method of ['GET', 'HEAD']) {
       const response = await run(confirm, open(value, method))
       assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, value)
+      assertSecurityHeaders(response)
       assert.equal(await response.text(), '')
     }
   }
@@ -347,6 +460,7 @@ test('confirm rejects forms from other sites, and other methods', async (t) => {
   for (const request of [missing, ...foreign.map((Origin) => press(token, { Origin }))]) {
     const response = await run(confirm, request)
     assert.equal(response.status, 403, request.headers.get('Origin') ?? 'missing')
+    assertSecurityHeaders(response)
   }
   for (const method of ['PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
     const response = await run(confirm, open(token, method))
@@ -403,13 +517,15 @@ test('the button subscribes the contact, and pressing it twice is harmless', asy
     const link = String(p.emails()[0].body.text).match(/https:\S+/)?.[0] ?? ''
     const html = await (await run(confirm, new Request(link))).text()
     assert.equal(p.writes().length, 0, name)
+    for (const format of ['text', 'html']) {
+      assert.match(String(p.emails()[0].body[format]), /The link works for 24 hours\./)
+    }
     const token = html.match(/name="token" value="([^"]+)"/)?.[1] ?? ''
     for (let times = 0; times < 2; times += 1) {
       const response = await run(confirm, press(token))
       assert.equal(response.status, 303, name)
       assert.equal(response.headers.get('Location'), `/${CONFIRMED_PAGE}`, name)
-      assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
-      assert.equal(response.headers.get('Cache-Control'), 'no-store')
+      assertSecurityHeaders(response)
     }
     assert.deepEqual(
       p.writes().map((call) => `${call.method} ${call.url.slice('https://api.resend.com'.length)}`),
@@ -438,8 +554,8 @@ test('confirm refuses altered, foreign, and expired tokens without a provider ca
     ['not base64', '%%.%%'],
     ['impossible base64', 'a.a'],
     ['oversized', `${'a'.repeat(5000)}.${signature}`],
-    ['other secret', await createToken('another value', EMAIL, false)],
-    ['expired', await createToken(SIGNING, EMAIL, false, Date.now() - 48 * HOUR - 1)],
+    ['other secret', await createToken('another value'.padEnd(32, '.'), EMAIL, false)],
+    ['expired', await createToken(SIGNING, EMAIL, false, Date.now() - 24 * HOUR - 1)],
   ]
   for (const [name, value] of cases) {
     const response = await run(confirm, press(value))
@@ -447,7 +563,7 @@ test('confirm refuses altered, foreign, and expired tokens without a provider ca
     assert.equal(response.headers.get('Location'), `/${LINK_FAILED_PAGE}`, name)
   }
   assert.equal(p.calls.length, 0)
-  const late = await createToken(SIGNING, EMAIL, false, Date.now() - 47 * HOUR)
+  const late = await createToken(SIGNING, EMAIL, false, Date.now() - 23 * HOUR)
   const response = await run(confirm, press(late))
   assert.equal(response.headers.get('Location'), `/${CONFIRMED_PAGE}`)
 })

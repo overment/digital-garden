@@ -16,6 +16,6 @@ The digital garden is where Adam's setup, workflows, trainings, experiments, and
 ## How we know it works
 
 - CI is green: tests, types, lint, and build pass.
-- The scan is clean: no findings in the notes, the built site, or the root docs.
+- The scan is clean: no findings in the notes, the built site, the code, or the root docs.
 
 If a change makes the site more capable but breaks a promise, keep the promise.

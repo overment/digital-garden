@@ -22,7 +22,7 @@ const PLAIN_PAGES = {
   ),
   [LINK_FAILED_PAGE]: plainPage(
     'That link didn’t work',
-    'It may be incomplete or older than 48 hours. Open it again from the email, or <a href="/newsletter">sign up again</a>.',
+    'It may be incomplete or older than 24 hours. Open it again from the email, or <a href="/newsletter">sign up again</a>.',
   ),
 }
 

@@ -13,7 +13,7 @@ Node 24 or newer is required.
 ```sh
 npm ci
 npm run build     # render content/ into dist/, with the Pagefind search index
-npm run scan      # check content/, dist/, and the root docs for anything that must stay private
+npm run scan      # check content/, dist/, the code, and the root docs for anything that must stay private
 npm run preview   # serve dist/ locally
 npm run check     # tests, types, and lint
 ```
@@ -30,13 +30,13 @@ Only the author can run the export. It needs the vault path, given with `--sourc
 - **Frontmatter:** only the fields in `release/rules.ts` are copied.
 - **Links:** a link to a note that is not exported becomes plain text.
 - **Images:** only images that an exported note uses are copied. JPEG photos wider than 1600 px are resized to 1600 px at quality 82; smaller photos are never enlarged. EXIF, GPS, XMP, and IPTC data are removed. A progress photo stops the export.
-- **Scan:** it covers the snapshot, the built site, and every Markdown file in the repository root. Any finding, or a scan that cannot finish, exits with a non-zero status.
+- **Scan:** it covers the snapshot, the built site, every Markdown file in the repository root, and all files in `functions/`, `src/`, and `test/`. It also finds Resend keys and Turnstile secret keys. Turnstile's public site key starts like the secret key but is about 10 characters shorter, so it is allowed. Any finding, or a scan that cannot finish, exits with a non-zero status.
 
 The scan checks names, text, and structure. It does not look at what a picture shows.
 
 ## Continuous integration
 
-Every pull request and every push to `main` runs the types, lint, tests, scan of the snapshot and root docs, build, and a scan of the built site on Linux. CI uses the committed `content/`, so it needs no vault access and no secrets.
+Every pull request and every push to `main` runs the types, lint, tests, scan of the snapshot, root docs, and code, build, and a scan of the built site on Linux. CI uses the committed `content/`, so it needs no vault access and no secrets.
 
 ## Hosting
 
@@ -54,24 +54,26 @@ The pages are static. Only `/api/subscribe` and `/api/confirm`, in `functions/`,
 
 ## Newsletter signup
 
-The signup is double opt-in. The form sends the address and a Turnstile token to `/api/subscribe`, which emails a signed link that works for 48 hours. The link opens a page with a "Confirm subscription" button, and only pressing it adds or changes a contact in Resend. Opening the link changes nothing, because mail scanners open links too. Every valid signup gets the same answer, so the form does not reveal who is subscribed.
+The signup is double opt-in. The form sends the address and a Turnstile token to `/api/subscribe`, which emails a signed link that works for 24 hours. The link opens a page with a "Confirm subscription" button, and only pressing it adds or changes a contact in Resend. Opening the link changes nothing, because mail scanners open links too. Every valid signup gets the same answer, so the form does not reveal who is subscribed.
+
+Both endpoints work only on `overment.ai` and `www.overment.ai`, and answer `404` on every other host. The production `pages.dev` address has the same secrets but is outside the firewall rules.
 
 Setup, by the owner:
 
 1. **Site key:** create a Turnstile widget for `overment.ai` and `www.overment.ai`, and put its public site key in `PUBLIC_TURNSTILE_SITE_KEY` in `src/newsletter.ts`. Until then the form shows an error and sends nothing.
-2. **Secrets:** set each one with `npx wrangler pages secret put <NAME> --project-name digital-garden`. They apply from the next deployment. If one is missing, signup stops.
+2. **Secrets:** set each one with `npx wrangler pages secret put <NAME> --project-name digital-garden`. They apply from the next deployment. If one is missing, or the signing secret is too short, signup stops.
 
    | Name | Value |
    | --- | --- |
    | `RESEND_API_KEY` | Already set. It needs full access, because a sending-only key cannot read contacts. |
    | `TURNSTILE_SECRET_KEY` | The secret key of the widget |
    | `RESEND_AUDIENCE_ID` | The ID of the Resend segment (formerly audience) |
-   | `NEWSLETTER_SIGNING_SECRET` | At least 32 random bytes. Changing it cancels the links already sent. |
+   | `NEWSLETTER_SIGNING_SECRET` | Random, and at least 32 bytes long as text; a shorter one is refused. Changing it cancels the links already sent. |
    | `NEWSLETTER_FROM` | A sender on a domain verified in Resend, with click and open tracking off |
 
 3. **Rate limit:** add a Cloudflare WAF rate limiting rule for the path `/api/subscribe`: 5 requests per IP in 10 seconds, then block.
 4. **After the cutover:** turn off the legacy signup endpoint and rotate its key.
 
-`npm run preview` and preview deployments cannot complete a signup: the first runs no functions, and the second has no secrets. A preview deployment still shows the confirmation page for any link that looks valid, because the link is checked only when the button is pressed.
+`npm run preview` and preview deployments show the static pages only. The first runs no functions, and on the second the newsletter endpoints answer `404`, so the signup and the confirmation page can be tried only on the live site.
 
 Licenses for included code are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

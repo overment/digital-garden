@@ -51,6 +51,11 @@ const FORBIDDEN_TEXT: [rule: string, pattern: RegExp][] = [
   ['secret:github-token', /\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9]/],
   ['secret:slack-token', /\bxox[a-z]-/],
   ['secret:private-key', /-----BEGIN/],
+  // Resend documents `re_`, 8 characters, `_`, and 24 characters. A cut-off key counts too.
+  ['secret:resend-key', /(?<![A-Za-z0-9])re_[A-Za-z0-9]{8}_[A-Za-z0-9]{16}/],
+  // Turnstile's public site key starts the same way, so only the length tells them apart: in
+  // Cloudflare's examples a site key has 24 or 25 characters, and a secret key has 34 or 35.
+  ['secret:turnstile-key', /(?<![A-Za-z0-9])0x4A[\w-]{26}/],
   ['secret:cloud-key', /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[\w-]{30,}/],
   ['secret:service-token', /\b(?:glpat-|npm_|hf_|lin_api_|ops_ey|tskey-)[A-Za-z0-9]{8,}/],
   ['secret:jwt', /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}/],
@@ -193,6 +198,24 @@ export async function scanDocs(root: string): Promise<{ docs: string[]; findings
   return { docs, findings }
 }
 
+const CODE_FOLDERS = ['functions', 'src', 'test']
+
+/** The code is public too, so the same text rules apply. Only TypeScript is expected in it. */
+export async function scanCode(root: string): Promise<{ code: string[]; findings: Finding[] }> {
+  const code: string[] = []
+  const findings: Finding[] = []
+  for (const folder of CODE_FOLDERS) {
+    const files = (await listFiles(join(root, folder))).map((file) => `${folder}/${file}`)
+    if (files.length === 0) findings.push({ rule: 'no-code', file: folder })
+    for (const file of files) {
+      if (!file.endsWith('.ts')) findings.push({ rule: 'unexpected-file', file })
+      findings.push(...scanText(file, await readFile(join(root, file), 'utf8')))
+    }
+    code.push(...files)
+  }
+  return { code, findings }
+}
+
 /** Pages the build can produce: notes, their parent listings, the home page, and fixed pages. */
 function expectedPages(snapshot: Snapshot): Set<string> {
   const pages = new Set(['index', '404', CONFIRMED_PAGE, LINK_FAILED_PAGE])
@@ -296,6 +319,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const root = await scanDocs(repoRoot)
     findings.push(...root.findings)
     console.log(`root docs: ${root.docs.length} files`)
+    const source = await scanCode(repoRoot)
+    findings.push(...source.findings)
+    console.log(`code: ${source.code.length} files`)
     if (values.stage === 'all') {
       const favicons = join(repoRoot, 'assets/favicons')
       const dist = await scanDist(values.dist, values.content, favicons, snapshot)

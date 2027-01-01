@@ -6,9 +6,12 @@ import {
   findContact,
   HOSTNAMES,
   hasSiteOrigin,
+  isOnSite,
   json,
   log,
   methodNotAllowed,
+  notFound,
+  PROVIDER_TIMEOUT_MS,
   readBody,
   requireEnv,
   resend,
@@ -35,6 +38,7 @@ const unavailable = () =>
 const pending = () => json(200, { status: 'pending', message: 'Check your inbox to confirm.' })
 
 export async function onRequest({ request, env, waitUntil }: Context): Promise<Response> {
+  if (!isOnSite(request)) return notFound()
   if (request.method !== 'POST') return methodNotAllowed('POST')
   // This stops other sites in a browser. Turnstile is the control for everything else.
   if (!hasSiteOrigin(request)) return rejected()
@@ -49,7 +53,7 @@ export async function onRequest({ request, env, waitUntil }: Context): Promise<R
     'NEWSLETTER_FROM',
   ])
   if (!settings) {
-    log('a required setting is missing')
+    log('a required setting is missing or too short')
     return unavailable()
   }
   const ip = request.headers.get('CF-Connecting-IP')
@@ -80,8 +84,12 @@ async function passesTurnstile(secret: string, token: unknown, ip: string | null
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret, response: token, remoteip: ip ?? undefined }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     })
+    if (!response.ok) {
+      log('bot check unavailable', response.status)
+      return false
+    }
     const result = (await response.json()) as {
       success?: boolean
       hostname?: string
@@ -118,8 +126,8 @@ async function sendConfirmation(env: Required<Env>, email: string): Promise<void
       from: env.NEWSLETTER_FROM,
       to: [email],
       subject: 'Confirm your subscription to The Daily Rabbit Hole',
-      text: `Hi,\n\nopen this link and press the button to confirm your subscription to The Daily Rabbit Hole:\n\n${link}\n\nThe link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.\n`,
-      html: `<p>Hi,</p><p><a href="${link}">Confirm your subscription to The Daily Rabbit Hole</a></p><p>Press the button on the page that opens. The link works for 48 hours. If you didn't sign up, ignore this email and nothing will happen.</p>`,
+      text: `Hi,\n\nopen this link and press the button to confirm your subscription to The Daily Rabbit Hole:\n\n${link}\n\nThe link works for 24 hours. If you didn't sign up, ignore this email and nothing will happen.\n`,
+      html: `<p>Hi,</p><p><a href="${link}">Confirm your subscription to The Daily Rabbit Hole</a></p><p>Press the button on the page that opens. The link works for 24 hours. If you didn't sign up, ignore this email and nothing will happen.</p>`,
     },
     { 'Idempotency-Key': await sign(secret, 'send', `${hour}:${email}`) },
   )

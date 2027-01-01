@@ -7,10 +7,12 @@ import {
   type Env,
   findContact,
   hasSiteOrigin,
+  isOnSite,
   json,
   log,
   looksLikeToken,
   methodNotAllowed,
+  notFound,
   readBody,
   readToken,
   requireEnv,
@@ -20,16 +22,18 @@ import {
 /** The form sends only the token, which has at most 1,024 characters. */
 const MAX_BODY_BYTES = 2048
 
-/** The pages say nothing about the address, and the token must not reach them as a referrer. */
+const SECURITY_HEADERS = {
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy':
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  // No referrer contains the token, not even on this site. With `no-referrer`, browsers would
+  // send the form with `Origin: null`, and it would be rejected.
+  'Referrer-Policy': 'strict-origin',
+}
+
+/** The result pages are fixed, and say nothing about the address. */
 const redirect = (page: string) =>
-  new Response(null, {
-    status: 303,
-    headers: {
-      Location: `/${page}`,
-      'Cache-Control': 'no-store',
-      'Referrer-Policy': 'no-referrer',
-    },
-  })
+  new Response(null, { status: 303, headers: { Location: `/${page}`, ...SECURITY_HEADERS } })
 
 /**
  * Mail scanners open links, so opening one only shows a button. It reads no setting and calls
@@ -49,21 +53,17 @@ function confirmationPage(token: string): Response {
   )
   return new Response(html, {
     headers: {
+      ...SECURITY_HEADERS,
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
       'X-Robots-Tag': 'noindex',
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
-      // Keeps the token from other sites. With `no-referrer`, browsers would send the form with
-      // `Origin: null`, and it would be rejected.
-      'Referrer-Policy': 'same-origin',
-      'Content-Security-Policy':
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     },
   })
 }
 
 export async function onRequest({ request, env }: Context): Promise<Response> {
+  if (!isOnSite(request)) return notFound()
   if (request.method === 'GET' || request.method === 'HEAD') {
     const token = new URL(request.url).searchParams.get('token') ?? ''
     const page = looksLikeToken(token) ? confirmationPage(token) : redirect(LINK_FAILED_PAGE)
@@ -71,7 +71,8 @@ export async function onRequest({ request, env }: Context): Promise<Response> {
   }
   if (request.method !== 'POST') return methodNotAllowed('GET, HEAD, POST')
   if (!hasSiteOrigin(request)) {
-    return json(403, { status: 'rejected', message: 'Open the link from the email again.' })
+    const message = 'Open the link from the email again.'
+    return json(403, { status: 'rejected', message }, SECURITY_HEADERS)
   }
   return redirect((await confirm(request, env)) ? CONFIRMED_PAGE : LINK_FAILED_PAGE)
 }
@@ -83,7 +84,7 @@ async function confirm(request: Request, env: Env): Promise<boolean> {
     'NEWSLETTER_SIGNING_SECRET',
   ])
   if (!settings) {
-    log('a required setting is missing')
+    log('a required setting is missing or too short')
     return false
   }
   try {

@@ -15,8 +15,13 @@ export interface Context {
   waitUntil(promise: Promise<unknown>): void
 }
 
-/** The named settings, or null when any of them is missing. */
+/** HMAC-SHA256 needs a key of at least its output size. */
+const MIN_SIGNING_SECRET_BYTES = 32
+
+/** The named settings, or null when any of them is missing or the signing secret is too short. */
 export function requireEnv<K extends keyof Env>(env: Env, names: K[]): Record<K, string> | null {
+  const secret = new TextEncoder().encode(env.NEWSLETTER_SIGNING_SECRET)
+  if (secret.length < MIN_SIGNING_SECRET_BYTES) return null
   return names.every((name) => env[name]) ? (env as Record<K, string>) : null
 }
 
@@ -35,9 +40,18 @@ export function json(status: number, body: { status: string; message: string }, 
 export const methodNotAllowed = (allow: string) =>
   json(405, { status: 'error', message: 'Method not allowed.' }, { Allow: allow })
 
+export const notFound = () => json(404, { status: 'error', message: 'Not found.' })
+
 // --- Requests ---
 
 export const HOSTNAMES = ['overment.ai', 'www.overment.ai']
+
+/**
+ * Whether the request came in through the site's own domain. The pages.dev addresses run the same
+ * code outside the firewall rules, and a script can send any Origin there, so every endpoint
+ * checks this first. It uses the request URL, never a forwarded header.
+ */
+export const isOnSite = (request: Request) => HOSTNAMES.includes(new URL(request.url).hostname)
 
 /** Whether a page of this site sent the request. A missing or `null` origin does not count. */
 export function hasSiteOrigin(request: Request): boolean {
@@ -69,7 +83,7 @@ export async function readBody(
 
 // --- Signed confirmation tokens: base64url(payload).base64url(HMAC-SHA256) ---
 
-const TOKEN_LIFETIME_MS = 48 * 60 * 60 * 1000
+const TOKEN_LIFETIME_MS = 24 * 60 * 60 * 1000
 const MAX_TOKEN_LENGTH = 1024
 
 export interface Confirmation {
@@ -135,7 +149,14 @@ export async function readToken(secret: string, token: string): Promise<Confirma
   }
 }
 
-// --- Resend ---
+// --- Providers ---
+
+/**
+ * For each provider call, including its body. The calls run one after another: at most four in a
+ * confirmation, and one bot check plus three in a signup. That is 16 seconds, and background work
+ * may take 30.
+ */
+export const PROVIDER_TIMEOUT_MS = 4000
 
 /** Call the Resend API. A network failure or a timeout is reported as status 504. */
 export async function resend(
@@ -156,7 +177,7 @@ export async function resend(
         ...headers,
       },
       body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
     })
   } catch {
     return new Response(null, { status: 504 })
