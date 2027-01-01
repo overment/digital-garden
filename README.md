@@ -48,6 +48,30 @@ Cloudflare Pages serves [overment.ai](https://overment.ai) from the `main` branc
 
 A push to `main` deploys the site, so every release needs the owner's explicit approval. A scan finding fails the build, and a failed build is not deployed.
 
+The pages are static. Only `/api/subscribe` and `/api/confirm`, in `functions/`, run code.
+
 `dist/` is plain static files. A route such as `/Me/Training` is the file `Me/Training.html`, so the host must support URLs without extensions. `404.html` is the page for unknown routes.
+
+## Newsletter signup
+
+The signup is double opt-in. The form sends the address and a Turnstile token to `/api/subscribe`, which emails a signed link that works for 48 hours. Only opening that link, `/api/confirm`, adds or changes a contact in Resend. Every valid signup gets the same answer, so the form does not reveal who is subscribed.
+
+Setup, by the owner:
+
+1. **Site key:** create a Turnstile widget for `overment.ai` and `www.overment.ai`, and put its public site key in `PUBLIC_TURNSTILE_SITE_KEY` in `src/newsletter.ts`. Until then the form shows an error and sends nothing.
+2. **Secrets:** set each one with `npx wrangler pages secret put <NAME> --project-name digital-garden`. They apply from the next deployment. If one is missing, signup stops.
+
+   | Name | Value |
+   | --- | --- |
+   | `RESEND_API_KEY` | Already set. It needs full access, because a sending-only key cannot read contacts. |
+   | `TURNSTILE_SECRET_KEY` | The secret key of the widget |
+   | `RESEND_AUDIENCE_ID` | The ID of the Resend segment (formerly audience) |
+   | `NEWSLETTER_SIGNING_SECRET` | At least 32 random bytes. Changing it cancels the links already sent. |
+   | `NEWSLETTER_FROM` | A sender on a domain verified in Resend, with click and open tracking off |
+
+3. **Rate limit:** add a Cloudflare WAF rate limiting rule for the path `/api/subscribe`: 5 requests per IP in 10 seconds, then block.
+4. **After the cutover:** turn off the legacy signup endpoint and rotate its key.
+
+`npm run preview` and preview deployments cannot complete a signup: the first runs no functions, and the second has no secrets.
 
 Licenses for included code are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

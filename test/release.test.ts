@@ -10,6 +10,7 @@ import { exportGarden } from '../release/export.ts'
 import { MAX_PHOTO_WIDTH, prepareImage, stripImageMetadata } from '../release/images.ts'
 import { scanDist, scanDocs, scanSnapshot } from '../release/scan.ts'
 import { buildStatic } from '../src/build.ts'
+import { CONFIRMED_PAGE, LINK_FAILED_PAGE } from '../src/newsletter.ts'
 
 const favicons = fileURLToPath(new URL('../assets/favicons', import.meta.url))
 
@@ -57,6 +58,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     '---\npublish: true\nvisibility: public\nowner: hidden\nupdated: 2026-01-02\n---\nHello [[Hidden|a note]] and [log](Resources/Home%20Lab/log.md), [me](Me/index.md), [web](<https://example.com/a>).\n\n<img src="/public/a.jpg" alt="a" />\n\n![gone](/public/gone.jpg)\n',
   )
   await put('Me/index.md', '---\npublish: true\n---\nAbout me.\n')
+  await put('newsletter.md', '---\npublish: true\n---\nSubscribe.\n')
   await put('Hidden.md', '---\npublish: false\n---\nHiddenneedle\n')
   await put('Unset.md', 'Unsetneedle\n')
   await put('Text.md', '---\npublish: "true"\n---\nTextneedle\n')
@@ -96,10 +98,11 @@ test('exports only published notes and referenced images, and the result scans c
     'Me',
     'Me/index.md',
     '_garden.yml',
+    'newsletter.md',
     'public',
     'public/a.jpg',
   ])
-  assert.equal(report.notes, 2)
+  assert.equal(report.notes, 3)
   assert.deepEqual(report.blocked, ['Protected.md', 'Secret.md'])
   assert.equal(report.missingImages.length, 1)
   assert.equal(
@@ -107,7 +110,16 @@ test('exports only published notes and referenced images, and the result scans c
     '---\nupdated: 2026-01-02\npublish: true\n---\nHello a note and log, [me](Me/index.md), [web](https://example.com/a).\n\n<img src="/public/a.jpg" alt="a" />\n\n\n',
   )
   assert.deepEqual(await readFile(join(f.content, 'public/a.jpg')), jpeg())
+  for (const page of [CONFIRMED_PAGE, LINK_FAILED_PAGE]) {
+    assert.match(
+      await readFile(join(f.dist, `${page}.html`), 'utf8'),
+      /name="robots" content="noindex"/,
+    )
+  }
+  // The scan accepts the fixed pages by name, and still rejects any other page.
   assert.deepEqual(await f.scan(), [])
+  await writeFile(join(f.dist, `${CONFIRMED_PAGE}-2.html`), '')
+  assert.deepEqual(await f.scan(), ['unexpected-page'])
 })
 
 test('progress photos stop the export', async (t) => {

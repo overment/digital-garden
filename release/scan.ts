@@ -3,6 +3,7 @@ import { extname, join, posix } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gunzipSync } from 'node:zlib'
+import { CONFIRMED_PAGE, LINK_FAILED_PAGE } from '../src/newsletter.ts'
 import { filePathToGardenSlug } from '../src/render/compiler/parse-page.ts'
 import { isOversizedPhoto, stripImageMetadata } from './images.ts'
 import {
@@ -192,9 +193,9 @@ export async function scanDocs(root: string): Promise<{ docs: string[]; findings
   return { docs, findings }
 }
 
-/** Pages the snapshot can produce: notes, their parent listings, and the home page. */
+/** Pages the build can produce: notes, their parent listings, the home page, and fixed pages. */
 function expectedPages(snapshot: Snapshot): Set<string> {
-  const pages = new Set(['index', '404'])
+  const pages = new Set(['index', '404', CONFIRMED_PAGE, LINK_FAILED_PAGE])
   for (const note of snapshot.notes) {
     const segments = filePathToGardenSlug(note).split('/')
     for (let end = 1; end <= segments.length; end += 1) pages.add(segments.slice(0, end).join('/'))

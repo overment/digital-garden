@@ -1,7 +1,9 @@
 // Extracted from Wonderlands (MIT), revision 8cce218579fd963f3c0b6008321071271c09c72f.
 // Copyright (c) 2026 overment. See THIRD-PARTY-NOTICES.md.
 // Garden client-side script payloads (search, client navigation, page enhancements).
-// Kept verbatim to preserve exact emitted bytes for renderGardenPage().
+// Kept verbatim to preserve exact emitted bytes for renderGardenPage(), except for the newsletter
+// form, which is this site's own.
+import { PUBLIC_TURNSTILE_SITE_KEY, TURNSTILE_ACTION } from '../../../newsletter.ts'
 
 export const GARDEN_SEARCH_SCRIPT = String.raw`
 (() => {
@@ -849,8 +851,52 @@ export const GARDEN_ENHANCEMENTS_SCRIPT = String.raw`
     }));
   };
 
+  /* --- Newsletter bot check (Turnstile, loaded only on a page with the form) --- */
+  const TURNSTILE_SITE_KEY = '${PUBLIC_TURNSTILE_SITE_KEY}';
+  let turnstileScript = null;
+  let botChecks = [];
+  const loadTurnstile = () => {
+    if (TURNSTILE_SITE_KEY.startsWith('REPLACE_WITH_')) return Promise.reject(new Error('No Turnstile site key'));
+    turnstileScript ??= new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.onload = () => window.turnstile ? resolve() : reject(new Error('Turnstile did not start'));
+      script.onerror = () => { script.remove(); reject(new Error('Turnstile did not load')); };
+      document.head.appendChild(script);
+    }).catch((error) => { turnstileScript = null; throw error; });
+    return turnstileScript;
+  };
+  const createBotCheck = (container) => {
+    let widget = null;
+    const render = async () => {
+      await loadTurnstile();
+      if (widget !== null || !container.isConnected) return;
+      widget = window.turnstile.render(container, { sitekey: TURNSTILE_SITE_KEY, action: '${TURNSTILE_ACTION}', appearance: 'interaction-only', size: 'flexible', 'error-callback': () => true });
+      botChecks.push({ container, widget });
+    };
+    return {
+      render,
+      reset: () => { if (widget !== null) window.turnstile.reset(widget); },
+      /* The check usually finishes while the visitor types. Give a slow one some time. */
+      token: async () => {
+        await render();
+        for (let tries = 0; tries < 60; tries += 1) {
+          const token = window.turnstile.getResponse(widget);
+          if (token) return token;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        return '';
+      },
+    };
+  };
+
   const initNewsletterForms = () => {
-    const DEFAULT_ENDPOINT = 'https://alice.overment.com/api/newsletter/subscribe';
+    botChecks = botChecks.filter(({ container, widget }) => {
+      if (!container.isConnected) window.turnstile.remove(widget);
+      return container.isConnected;
+    });
+    const DEFAULT_ENDPOINT = '/api/subscribe';
     const ENDPOINT = window.OVERMENT_ENV?.NEWSLETTER_ENDPOINT || DEFAULT_ENDPOINT;
     const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     const isValidEmail = (value) => EMAIL_RE.test(value.trim().toLowerCase());
@@ -878,7 +924,10 @@ export const GARDEN_ENHANCEMENTS_SCRIPT = String.raw`
       formRoot.dataset.newsletterBound = '1';
       const form = formRoot.querySelector('form');
       const input = formRoot.querySelector('[data-newsletter-email]');
-      if (!form || !input) return;
+      const container = formRoot.querySelector('[data-newsletter-turnstile]');
+      if (!form || !input || !container) return;
+      const botCheck = createBotCheck(container);
+      botCheck.render().catch(() => {});
       let touched = false;
       setSubmitState(formRoot);
       input.addEventListener('input', () => { const value = input.value.trim(); if (touched) setValidation(formRoot, value.length > 0 && !isValidEmail(value)); if (formRoot.dataset.status === 'error') setNotice(formRoot, 'idle', ''); setSubmitState(formRoot); });
@@ -890,11 +939,12 @@ export const GARDEN_ENHANCEMENTS_SCRIPT = String.raw`
         if (!isValidEmail(email)) { setValidation(formRoot, true); setNotice(formRoot, 'idle', ''); input.focus(); return; }
         setValidation(formRoot, false); setNotice(formRoot, 'idle', ''); formRoot.dataset.status = 'loading'; input.disabled = true; setSubmitState(formRoot);
         try {
-          const response = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) });
+          const turnstileToken = await botCheck.token().catch(() => null);
+          if (turnstileToken === null) { setNotice(formRoot, 'error', "Signup isn't available right now. Try again later."); return; }
+          if (!turnstileToken) { setNotice(formRoot, 'error', "The bot check didn't finish. Mind trying again?"); return; }
+          const response = await fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, turnstileToken }) }).finally(botCheck.reset);
           const data = (response.headers.get('content-type') || '').includes('application/json') ? await response.json() : {};
-          const status = data.status || (response.ok ? 'success' : 'error');
-          if (status === 'success') { input.value = ''; touched = false; setNotice(formRoot, 'success', data.message || 'Got it. Talk soon.'); }
-          else if (status === 'exists') setNotice(formRoot, 'exists', data.message || "You're already on the list.");
+          if (data.status === 'pending') { input.value = ''; touched = false; setNotice(formRoot, 'pending', data.message || 'Check your inbox to confirm.'); }
           else setNotice(formRoot, 'error', data.message || "Hmm, that didn't work. Try again?");
         } catch { setNotice(formRoot, 'error', "Hmm, something's off. Mind trying again?"); }
         finally { input.disabled = false; if (formRoot.dataset.status === 'loading') formRoot.dataset.status = 'idle'; setSubmitState(formRoot); }

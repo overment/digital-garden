@@ -7,7 +7,8 @@ This repository is the public static site for [overment.ai](https://overment.ai)
 - `content/`: generated notes and images. **Never edit it by hand.**
 - `release/`: the export from the author's notes, the publishing rules, and the scanner.
 - `src/`: the static site generator. It writes `dist/`, which is not committed.
-- `test/`: tests for the release rules and the renderer.
+- `functions/`: the newsletter endpoints, which run as Cloudflare Pages Functions. `src/newsletter.ts` has their public settings. See [README.md](README.md#newsletter-signup).
+- `test/`: tests for the release rules, the renderer, and the newsletter.
 
 ## Publishing is fail closed
 
@@ -15,6 +16,12 @@ This repository is the public static site for [overment.ai](https://overment.ai)
 - `release/scan.ts` checks the notes, the built site, and the Markdown docs in the repository root. Any finding, or a scan that cannot finish, blocks the release.
 - When the scan reports something, fix the cause. Do not weaken a rule or add an exception to make it pass.
 - The scanner cannot recognize everything private. Do not write down personal details, local paths, machine names, or how private systems work, even when the scan would pass.
+
+## Newsletter signup
+
+- Only a click on the emailed link may subscribe somebody. `/api/subscribe` never changes a contact.
+- Give every valid signup the same answer, and never log an address, a token, or a provider's response.
+- Secrets are set by the owner in Cloudflare. Only their names belong in this repository. Tests replace `fetch` and never call a real provider.
 
 ## Checks
 

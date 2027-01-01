@@ -2,6 +2,7 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { CONFIRMED_PAGE, LINK_FAILED_PAGE } from './newsletter.ts'
 import { GARDEN_PROTECTED_SEARCH_STATE_TOKEN } from './render/compiler/render-page.ts'
 import { buildSite } from './render/index.ts'
 import type { GardenBuildManifest } from './render/manifest.ts'
@@ -9,21 +10,37 @@ import { artifactFile, readPublicArtifactIndex } from './render/public-artifact.
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
 
-const NOT_FOUND = `<!doctype html>
+/** A small page that is not a note. Search engines must not list it. */
+const plainPage = (title: string, text: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Page not found</title>
+<title>${title}</title>
 <style>:root{color-scheme:light dark}body{font:1rem/1.6 system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem}</style>
 </head>
 <body>
-<h1>Page not found</h1>
-<p>This page does not exist or is not public. <a href="/">Go to the home page</a>.</p>
+<h1>${title}</h1>
+<p>${text}</p>
 </body>
 </html>
 `
+
+const PLAIN_PAGES = {
+  '404': plainPage(
+    'Page not found',
+    'This page does not exist or is not public. <a href="/">Go to the home page</a>.',
+  ),
+  [CONFIRMED_PAGE]: plainPage(
+    'You’re in',
+    'Your subscription is confirmed. Talk soon. <a href="/">Go to the home page</a>.',
+  ),
+  [LINK_FAILED_PAGE]: plainPage(
+    'That link didn’t work',
+    'It may be incomplete or older than 48 hours. Open it again from the email, or <a href="/newsletter">sign up again</a>.',
+  ),
+}
 
 /** Render the content snapshot, then copy only verified public files into a static directory. */
 export async function buildStatic(input: { source: string; out: string; favicons: string }) {
@@ -60,7 +77,10 @@ export async function buildStatic(input: { source: string; out: string; favicons
     for (const file of await readdir(input.favicons)) {
       await copyFile(join(input.favicons, file), join(favicons, file))
     }
-    await writeFile(join(site, '404.html'), NOT_FOUND)
+    for (const [name, html] of Object.entries(PLAIN_PAGES)) {
+      // A note must not use the name of a fixed page.
+      await writeFile(join(site, `${name}.html`), html, { flag: 'wx' })
+    }
     await rm(out, { recursive: true, force: true })
     await rename(site, out)
     return {
