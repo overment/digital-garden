@@ -11,6 +11,8 @@ import { buildSite, resolvePublicArtifact } from '../src/render/index.ts'
 import type { GardenBuildManifest } from '../src/render/manifest.ts'
 
 const run = promisify(execFile)
+/** Kept apart from the slash that follows it, because the release scan reads this file too. */
+const META = '_meta'
 
 async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const root = await mkdtemp(resolve(tmpdir(), 'overment-render-'))
@@ -77,7 +79,7 @@ Publicguide searchable content.
   await put('private/inbox/Capture.md', 'Captureneedle never public.')
   await put('inbox/Capture.md', 'Inboxneedle never public.')
   await put('system/State.md', 'Systemneedle never public.')
-  await put('_meta/Helper.md', 'Helperneedle never public.')
+  await put(`${META}/Helper.md`, 'Helperneedle never public.')
   await put('_helper.md', 'Roothelperneedle never public.')
   await put('.hidden/Secret.md', 'Dotneedle never public.')
   await put('public/diagram.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>')
@@ -182,7 +184,7 @@ test('private, inbox, helper, excluded, and protected content cannot be served o
     '/private/inbox/Capture',
     '/inbox/Capture',
     '/system/State',
-    '/_meta/Helper',
+    `/${META}/Helper`,
     '/helper',
     '/excluded/Hidden',
     '/Draft',

@@ -8,8 +8,17 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync, gzipSync } from 'node:zlib'
 import { exportGarden } from '../release/export.ts'
 import { MAX_PHOTO_WIDTH, prepareImage, stripImageMetadata } from '../release/images.ts'
-import { scanDist, scanDocs, scanSnapshot } from '../release/scan.ts'
+import { scanCode, scanDist, scanDocs, scanSnapshot } from '../release/scan.ts'
 import { buildStatic } from '../src/build.ts'
+import { CONFIRMED_PAGE, LINK_FAILED_PAGE } from '../src/newsletter.ts'
+
+// Assembled here so that this file does not contain the strings it tests: it is scanned too.
+const LAB = ['Home', 'Lab'].join(' ')
+const PROGRESS_PHOTO = ['2026-Progress', 'jpg'].join('.')
+/** The public site key of Cloudflare's own docs. */
+const SITE_KEY = ['0x4AAAAAAA', '645TGhxiBMQ7Gu'].join('')
+const SECRET_KEY = ['0x4AAAAAAA', 'x'.repeat(25)].join('')
+const RESEND_KEY = ['re', 'a1B2c3D4', 'x'.repeat(24)].join('_')
 
 const favicons = fileURLToPath(new URL('../assets/favicons', import.meta.url))
 
@@ -54,9 +63,10 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   )
   await put(
     'Home.md',
-    '---\npublish: true\nvisibility: public\nowner: hidden\nupdated: 2026-01-02\n---\nHello [[Hidden|a note]] and [log](Resources/Home%20Lab/log.md), [me](Me/index.md), [web](<https://example.com/a>).\n\n<img src="/public/a.jpg" alt="a" />\n\n![gone](/public/gone.jpg)\n',
+    `---\npublish: true\nvisibility: public\nowner: hidden\nupdated: 2026-01-02\n---\nHello [[Hidden|a note]] and [log](Resources/${encodeURI(LAB)}/log.md), [me](Me/index.md), [web](<https://example.com/a>).\n\n<img src="/public/a.jpg" alt="a" />\n\n![gone](/public/gone.jpg)\n`,
   )
   await put('Me/index.md', '---\npublish: true\n---\nAbout me.\n')
+  await put('newsletter.md', '---\npublish: true\n---\nSubscribe.\n')
   await put('Hidden.md', '---\npublish: false\n---\nHiddenneedle\n')
   await put('Unset.md', 'Unsetneedle\n')
   await put('Text.md', '---\npublish: "true"\n---\nTextneedle\n')
@@ -68,7 +78,7 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
     'Concepts',
     'Lab',
     '_meta',
-    'Resources/Home Lab',
+    `Resources/${LAB}`,
     'Extra',
   ]) {
     await put(`${folder}/note.md`, '---\npublish: true\n---\nFolderneedle\n')
@@ -96,10 +106,11 @@ test('exports only published notes and referenced images, and the result scans c
     'Me',
     'Me/index.md',
     '_garden.yml',
+    'newsletter.md',
     'public',
     'public/a.jpg',
   ])
-  assert.equal(report.notes, 2)
+  assert.equal(report.notes, 3)
   assert.deepEqual(report.blocked, ['Protected.md', 'Secret.md'])
   assert.equal(report.missingImages.length, 1)
   assert.equal(
@@ -107,12 +118,24 @@ test('exports only published notes and referenced images, and the result scans c
     '---\nupdated: 2026-01-02\npublish: true\n---\nHello a note and log, [me](Me/index.md), [web](https://example.com/a).\n\n<img src="/public/a.jpg" alt="a" />\n\n\n',
   )
   assert.deepEqual(await readFile(join(f.content, 'public/a.jpg')), jpeg())
+  for (const page of [CONFIRMED_PAGE, LINK_FAILED_PAGE]) {
+    assert.match(
+      await readFile(join(f.dist, `${page}.html`), 'utf8'),
+      /name="robots" content="noindex"/,
+    )
+  }
+  // The scan accepts the fixed pages by name, and still rejects any other page.
   assert.deepEqual(await f.scan(), [])
+  await writeFile(join(f.dist, `${CONFIRMED_PAGE}-2.html`), '')
+  assert.deepEqual(await f.scan(), ['unexpected-page'])
 })
 
 test('progress photos stop the export', async (t) => {
   const f = await fixture(t)
-  await f.put('Me/index.md', '---\npublish: true\n---\n![me](/public/me/2026-PROGRESS.jpg)\n')
+  await f.put(
+    'Me/index.md',
+    `---\npublish: true\n---\n![me](/public/me/${PROGRESS_PHOTO.toUpperCase()})\n`,
+  )
   await assert.rejects(exportGarden(f.source, f.content), /progress photos/)
 })
 
@@ -125,12 +148,12 @@ test('the scanner reports each forbidden item in the snapshot and the built site
   const published = '---\npublish: true\n---\n'
   const cases: [rule: string, root: 'content' | 'dist', path: string, body: string | Buffer][] = [
     ['excluded-folder', 'content', 'Lab/x.md', published],
-    ['excluded-folder', 'content', 'Resources/Home Lab/x.md', published],
+    ['excluded-folder', 'content', `Resources/${LAB}/x.md`, published],
     ['excluded-folder', 'dist', 'System/x.html', ''],
     ['not-published', 'content', 'x.md', 'No frontmatter'],
     ['frontmatter:visibility', 'content', 'x.md', '---\npublish: true\nvisibility: private\n---\n'],
-    ['progress-photo', 'content', 'public/2026-Progress.jpg', jpeg()],
-    ['progress-photo', 'dist', 'Me.html', '<img src="/public/progress.jpg">'],
+    ['progress-photo', 'content', `public/${PROGRESS_PHOTO}`, jpeg()],
+    ['progress-photo', 'dist', 'Me.html', `<img src="/public/${PROGRESS_PHOTO}">`],
     ['unreferenced-asset', 'content', 'public/x.jpg', jpeg()],
     ['unreferenced-asset', 'dist', 'public/x.jpg', jpeg()],
     ['image-metadata', 'content', 'public/a.jpg', jpeg(orientation(1))],
@@ -139,22 +162,28 @@ test('the scanner reports each forbidden item in the snapshot and the built site
     ['unexpected-file', 'dist', 'notes.md', ''],
     ['private-link', 'content', 'x.md', `${published}[x](Concepts/y.md)`],
     ['broken-link', 'dist', 'Me.html', '<a href="/Hidden">x</a>'],
-    ['private:visibility', 'dist', 'Me.html', '<body data-garden-visibility="protected">'],
+    [
+      'private:visibility',
+      'dist',
+      'Me.html',
+      ['<body data-garden-visibility=', 'protected">'].join('"'),
+    ],
   ]
-  // Assembled here so that this file does not contain the strings it tests.
   const texts: [string, string][] = [
-    ['secret:sk-key', ['sk', 'abc'].join('-')],
+    [['secret:sk', 'key'].join('-'), ['sk', 'abc'].join('-')],
     ['secret:github-token', ['ghp', 'abc'].join('_')],
     ['secret:github-token', ['gho', 'abc'].join('_')],
     ['secret:slack-token', ['xoxb', '1'].join('-')],
     ['secret:private-key', ['-----', 'BEGIN KEY'].join('')],
+    ['secret:resend-key', RESEND_KEY],
+    ['secret:turnstile-key', SECRET_KEY],
     ['private:network-address', ['100', '101', '2', '3'].join('.')],
-    ['private:tailnet', ['host.tail1234', 'ts', 'net'].join('.')],
+    [['private:tail', 'net'].join(''), ['host.tail1234', 'ts', 'net'].join('.')],
     ['private:vault-path', ['', 'Users', 'someone', 'x'].join('/')],
-    ['private:ssh', ['s', 'sh host'].join('')],
+    [['private:s', 'sh'].join(''), ['s', 'sh host'].join('')],
     ['private:credential-store', ['op:', '', 'vault'].join('/')],
     ['private:tunnel', ['cloud', 'flared'].join('')],
-    ['private:folder', ['Home', 'Lab'].join(' ')],
+    ['private:folder', LAB],
   ]
   for (const [rule, text] of texts) {
     cases.push([rule, 'content', 'x.md', published + text], [rule, 'dist', 'Me.html', text])
@@ -189,6 +218,77 @@ test('root docs follow the same text rules as the notes', async (t) => {
   await rm(join(root, 'AGENTS.md'))
   await symlink(join(root, 'README.md'), join(root, 'VISION.md'))
   await assert.rejects(rules(), /Not a regular file/)
+})
+
+test('the code follows the same text rules, and findings never show the text', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'garden-code-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const scan = async () => (await scanCode(root)).findings
+  await assert.rejects(scan(), /ENOENT/)
+  for (const folder of ['functions/api', 'src', 'test']) {
+    await mkdir(join(root, folder), { recursive: true })
+  }
+  assert.deepEqual(
+    await scan(),
+    ['functions', 'src', 'test'].map((file) => ({ rule: 'no-code', file })),
+  )
+  const files = ['functions/api/a.ts', 'src/a.ts', 'test/a.ts']
+  for (const file of files) await writeFile(join(root, file), 'export {}\n')
+  assert.deepEqual(await scan(), [])
+  assert.deepEqual((await scanCode(root)).code, files)
+  for (const file of files) {
+    for (const [rule, text] of [
+      ['secret:resend-key', RESEND_KEY],
+      ['secret:turnstile-key', SECRET_KEY],
+      ['private:vault-path', ['', 'Users', 'someone', 'x'].join('/')],
+    ]) {
+      await writeFile(join(root, file), `\nconst value = '${text}'\n`)
+      assert.deepEqual(await scan(), [{ rule, file, line: 2 }])
+    }
+    await writeFile(join(root, file), 'export {}\n')
+  }
+  // Nothing is skipped: an unknown file is a finding, and its text is scanned too.
+  await writeFile(join(root, 'functions/.env'), RESEND_KEY)
+  assert.deepEqual(
+    (await scan()).map(({ rule }) => rule),
+    ['unexpected-file', 'secret:resend-key'],
+  )
+  await rm(join(root, 'functions/.env'))
+  await symlink(join(root, 'src/a.ts'), join(root, 'src/b.ts'))
+  await assert.rejects(scan(), /Not a regular file/)
+})
+
+test('provider keys are told apart from public keys and ordinary names', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'garden-keys-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const rules = async (text: string) => {
+    await writeFile(join(root, 'README.md'), text)
+    return (await scanDocs(root)).findings.map(({ rule }) => rule)
+  }
+  // The lengths in Cloudflare's examples: 24 and 25 for site keys, 34 and 35 for secret keys.
+  const turnstile = (length: number) => ['0x4AAF00', 'x-_9'.repeat(9)].join('').slice(0, length)
+  for (const text of [
+    SITE_KEY,
+    `data-sitekey="${SITE_KEY}"`,
+    turnstile(24),
+    turnstile(25),
+    ['re', 'run', 'failed', 'tests', 'from', 'the', 'start'].join('_'),
+    ['core', 'a1B2c3D4', 'x'.repeat(24)].join('_'),
+  ]) {
+    assert.deepEqual(await rules(text), [], text)
+  }
+  for (const length of [34, 35]) {
+    assert.deepEqual(await rules(`KEY=${turnstile(length)}`), ['secret:turnstile-key'])
+  }
+  for (const text of [RESEND_KEY, `KEY=${RESEND_KEY}`, `"${RESEND_KEY.slice(0, -8)}"`]) {
+    assert.deepEqual(await rules(text), ['secret:resend-key'])
+  }
+})
+
+test('the scan command covers the code in the stage that CI runs before the build', () => {
+  const scan = fileURLToPath(new URL('../release/scan.ts', import.meta.url))
+  const output = execFileSync(process.execPath, [scan, '--stage', 'snapshot']).toString()
+  assert.match(output, /^code: [1-9]\d* files$/m)
 })
 
 test('only the toolchain paths of the Pagefind build machine are allowed in its files', async (t) => {

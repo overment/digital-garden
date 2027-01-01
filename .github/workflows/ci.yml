@@ -30,9 +30,9 @@ jobs:
       - run: npm test
       # The snapshot is committed, so CI needs neither the vault nor the export step.
       # Any finding, or a scan that cannot finish, fails the job.
-      - name: Scan the content snapshot and root docs
+      - name: Scan the content snapshot, root docs, and code
         run: npm run scan:snapshot
       - name: Build the static site
         run: npm run build
-      - name: Scan the snapshot, root docs, and dist/
+      - name: Scan the snapshot, root docs, code, and dist/
         run: npm run scan
